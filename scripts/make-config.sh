@@ -7,7 +7,7 @@ set -euo pipefail
 
 src=$1
 device=$2
-packages=$3
+packages=$(realpath "$3")
 device_symbol="CONFIG_TARGET_DEVICE_mediatek_mt7986_DEVICE_${device}"
 
 cd "$src"
