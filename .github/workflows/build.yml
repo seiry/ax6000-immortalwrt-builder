@@ -10,6 +10,10 @@ on:
         description: Build even if a release for this upstream commit exists
         type: boolean
         default: false
+      release:
+        description: Publish the image as a GitHub release (off for test runs)
+        type: boolean
+        default: true
   schedule:
     # Daily check; the build only runs when upstream has a commit we have not released.
     - cron: "0 21 * * *"
@@ -107,9 +111,58 @@ jobs:
           bash scripts/make-config.sh src "$DEVICE" config/packages.txt
           cp src/.config config.final
 
+      - name: Toolchain cache key
+        id: toolchain
+        run: |
+          set -euo pipefail
+          trees=$(git -C src rev-parse HEAD:tools HEAD:toolchain HEAD:include HEAD:target/linux/mediatek/Makefile)
+          options=$(grep -E '^CONFIG_(GCC_|BINUTILS_|LIBC|MUSL|GLIBC|GDB|EXTERNAL_TOOLCHAIN|TOOLCHAIN|TARGET_ARCH_PACKAGES|TARGET_BOARD|TARGET_SUBTARGET|TARGET_OPTIMIZATION|TARGET_SUFFIX|CPU_TYPE|ARCH=|SSP_|KERNEL_GIT|LINUX_)' src/.config | sort)
+          digest=$(printf '%s\n%s\n' "$trees" "$options" | sha256sum | cut -c1-16)
+          echo "key=toolchain-${ImageOS}-${digest}" >> "$GITHUB_OUTPUT"
+
+      # Exact key only: a toolchain from other sources would be reused unchecked.
+      - name: Restore toolchain
+        id: toolchain-cache
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.toolchain.outputs.key }}
+          path: |
+            src/staging_dir/host
+            src/staging_dir/toolchain-*
+
       - name: Download sources
         working-directory: src
         run: make download -j8 || make download -j1 V=s
+
+      - name: Build toolchain
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        working-directory: src
+        run: make tools/install toolchain/install -j"$(nproc)" || make tools/install toolchain/install -j1 V=s
+
+      - name: Save toolchain
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.toolchain.outputs.key }}
+          path: |
+            src/staging_dir/host
+            src/staging_dir/toolchain-*
+
+      # Only staging_dir is cached, so make would rebuild every tool from an empty build_dir;
+      # drop the tools and toolchain prerequisites from the top-level Makefile instead.
+      - name: Reuse cached toolchain
+        if: steps.toolchain-cache.outputs.cache-hit == 'true'
+        working-directory: src
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2016
+          sed -i 's/ $(tool.*\/stamp-compile)//' Makefile
+          # shellcheck disable=SC2016
+          if grep -nF -e ' $(tools/stamp-compile)' -e ' $(toolchain/stamp-compile)' Makefile; then
+            echo "::error::upstream Makefile changed; the cached toolchain would be rebuilt or skipped wrongly"
+            exit 1
+          fi
+          du -sh staging_dir/host staging_dir/toolchain-*
 
       - name: Build
         working-directory: src
@@ -142,6 +195,8 @@ jobs:
             echo
             echo "Upstream: hanwckf/immortalwrt-mt798x@${SHA:0:7}"
             echo
+            echo "Toolchain: ${{ steps.toolchain-cache.outputs.cache-hit == 'true' && 'restored from cache' || 'built from source' }} (\`${{ steps.toolchain.outputs.key }}\`)"
+            echo
             echo '```'
             cat verify.txt
             echo
@@ -157,6 +212,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish release
+        if: github.event_name != 'workflow_dispatch' || inputs.release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.stage.outputs.tag }}
