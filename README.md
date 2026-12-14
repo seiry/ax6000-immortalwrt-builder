@@ -44,6 +44,23 @@ Run against the router's current image (r0-ba55419), `verify-image.sh` passes th
 check and fails the package check (`bash` was installed later with opkg) and both
 `mt_wifi.ko` checks.
 
+## Toolchain cache
+
+Host tools and the cross toolchain take about half of a full build (26 of 52 minutes on
+the first run). They are cached as `staging_dir/host` and `staging_dir/toolchain-*` under a
+key made of the git trees of upstream's `tools/`, `toolchain/` and `include/`, the mediatek
+target Makefile, the toolchain options in `.config` and the runner image. Only an exact key
+is restored. On a hit, the build drops the tools and toolchain prerequisites from the
+top-level `Makefile` so they are not rebuilt, and fails if upstream's `Makefile` no longer
+matches that edit. On a miss, the toolchain is built and saved before the packages, so a
+later failure does not lose it.
+
+Caches made on a branch are only visible to that branch and to nothing else; `main`
+builds its own on its first run. GitHub evicts a cache after 7 days without use, so a quiet
+week means one slow build.
+
+Set `release` to false in `Run workflow` to test a change without publishing a release.
+
 ## Layout
 
 | Path | What it is |
