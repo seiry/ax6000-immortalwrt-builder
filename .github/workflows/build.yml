@@ -1,0 +1,167 @@
+name: Build firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Upstream branch, tag or full commit SHA
+        default: openwrt-21.02
+      force:
+        description: Build even if a release for this upstream commit exists
+        type: boolean
+        default: false
+  schedule:
+    # Daily check; the build only runs when upstream has a commit we have not released.
+    - cron: "0 21 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+env:
+  UPSTREAM: https://github.com/hanwckf/immortalwrt-mt798x.git
+  UPSTREAM_REF: ${{ inputs.ref || 'openwrt-21.02' }}
+  DEVICE: xiaomi_redmi-router-ax6000
+  # mt_wifi: add patches for fix the saenguine vulnerability
+  REQUIRED_COMMIT: 07a9d298f2bba66b1e274bf4b8b1949d920ad8d1
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      build: ${{ steps.resolve.outputs.build }}
+    steps:
+      - name: Resolve upstream commit
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          set -euo pipefail
+          if [[ "$UPSTREAM_REF" =~ ^[0-9a-f]{40}$ ]]; then
+            sha=$UPSTREAM_REF
+          else
+            sha=$(git ls-remote "$UPSTREAM" "refs/heads/$UPSTREAM_REF" "refs/tags/$UPSTREAM_REF" | head -n1 | cut -f1)
+          fi
+          [ -n "$sha" ] || { echo "::error::cannot resolve $UPSTREAM_REF"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          released=$(gh release list -R "$GITHUB_REPOSITORY" --limit 100 --json tagName --jq '.[].tagName' | grep -c -- "-${sha:0:7}" || true)
+          if [ "$released" -gt 0 ] && [ "$FORCE" != "true" ]; then
+            echo "upstream ${sha:0:7} is already released, skipping" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    # 21.02 host tools predate the GCC and Python on 24.04.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    env:
+      SHA: ${{ needs.check.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
+          sudo docker image prune -af >/dev/null
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison g++ gcc-multilib g++-multilib gawk gettext git \
+            libncurses5-dev libncursesw5-dev libssl-dev libelf-dev zlib1g-dev libglib2.0-dev \
+            python2.7 python3 python3-distutils python3-setuptools python3-pyelftools \
+            rsync swig unzip zstd file wget curl xxd device-tree-compiler squashfs-tools \
+            ccache cpio patch quilt subversion libtool autoconf automake autopoint
+
+      - name: Fetch upstream source
+        run: |
+          set -euo pipefail
+          git clone --filter=blob:none "$UPSTREAM" src
+          git -C src checkout --detach "$SHA"
+          if ! git -C src merge-base --is-ancestor "$REQUIRED_COMMIT" HEAD; then
+            echo "::error::upstream ${SHA:0:7} predates ${REQUIRED_COMMIT:0:7}, the SAEnguine fix"
+            exit 1
+          fi
+          git -C src log -1 --format='upstream: %h %cs %s'
+
+      - name: Update feeds
+        working-directory: src
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure
+        run: |
+          bash scripts/make-config.sh src "$DEVICE" config/packages.txt
+          cp src/.config config.final
+
+      - name: Download sources
+        working-directory: src
+        run: make download -j8 || make download -j1 V=s
+
+      - name: Build
+        working-directory: src
+        run: make -j"$(nproc)" || make -j1 V=s
+
+      - name: Verify image
+        id: verify
+        run: |
+          set -euo pipefail
+          out=src/bin/targets/mediatek/mt7986
+          ls -lh "$out"
+          img=$(ls "$out"/*-"$DEVICE"-squashfs-sysupgrade.bin)
+          echo "img=$img" >> "$GITHUB_OUTPUT"
+          echo "out=$out" >> "$GITHUB_OUTPUT"
+          bash scripts/verify-image.sh "$img" "$DEVICE" config/packages.txt | tee verify.txt
+
+      - name: Stage release files
+        id: stage
+        run: |
+          set -euo pipefail
+          out="${{ steps.verify.outputs.out }}"
+          mkdir dist
+          cp "$out"/*-"$DEVICE"-squashfs-sysupgrade.bin "$out"/*-"$DEVICE"-squashfs-factory.bin dist/
+          cp "$out"/*.manifest dist/ 2>/dev/null || true
+          cp config.final dist/config.buildinfo
+          (cd dist && sha256sum * > sha256sums)
+          echo "tag=$(date -u +%Y.%m.%d)-${SHA:0:7}-run${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Redmi AX6000 (${DEVICE})"
+            echo
+            echo "Upstream: hanwckf/immortalwrt-mt798x@${SHA:0:7}"
+            echo
+            echo '```'
+            cat verify.txt
+            echo
+            cat dist/sha256sums
+            echo '```'
+          } | tee notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ax6000-${{ steps.stage.outputs.tag }}
+          path: dist/
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.stage.outputs.tag }}
+        run: |
+          gh release create "$TAG" dist/* \
+            --title "AX6000 ${TAG}" \
+            --notes-file notes.md \
+            --target "$GITHUB_SHA"
