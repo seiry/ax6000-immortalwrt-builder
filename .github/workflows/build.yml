@@ -165,3 +165,19 @@ jobs:
             --title "AX6000 ${TAG}" \
             --notes-file notes.md \
             --target "$GITHUB_SHA"
+
+  # Scheduled workflows are disabled after 60 days without a commit, so every run commits.
+  record-last-run:
+    needs: [check, build]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Record the run in README.md
+        env:
+          LINE: >-
+            Last run: build ${{ needs.build.result }}, upstream ${{ needs.check.outputs.sha || 'unresolved' }},
+            [run #${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
+            (${{ github.event_name }})
+        run: bash scripts/record-last-run.sh

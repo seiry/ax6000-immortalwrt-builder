@@ -14,6 +14,14 @@ Run it from the Actions tab (`Build firmware` → `Run workflow`). A daily sched
 builds whenever upstream has a commit that has no release here yet. Each build is
 published as a GitHub release and as a workflow artifact.
 
+Every run, including the daily ones that skip the build, rewrites the line below and
+commits it. That commit is what keeps GitHub from disabling the daily schedule after 60
+days without activity.
+
+<!-- last-run -->
+Last run: none recorded yet
+<!-- /last-run -->
+
 ## Which profile
 
 The build targets `xiaomi_redmi-router-ax6000`, the U-Boot layout: one 110 MiB `ubi`
