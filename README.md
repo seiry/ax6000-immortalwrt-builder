@@ -96,3 +96,18 @@ The dry run must pass without `-F`. Settings are kept. If the router does not co
 hold RESET while powering on for 15 s to reach hanwckf's failsafe web UI at
 `192.168.31.1` (set the PC to `192.168.31.100`) and upload the same sysupgrade or the
 factory image.
+
+## Verifying a download
+
+Releases are immutable: once published, a release's tag and files can no longer be changed or
+deleted ([immutable releases](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/immutable-releases),
+on for releases published from 2026-12-17). Every file a run publishes is also signed with this
+workflow's identity through
+[artifact attestations](https://docs.github.com/en/actions/concepts/security/artifact-attestations)
+(Sigstore, public transparency log), so a download can be traced to the run that built it:
+
+```sh
+gh attestation verify <file> -R seiry/ax6000-immortalwrt-builder          # built by this repo's workflow
+gh release verify <tag> -R seiry/ax6000-immortalwrt-builder               # the release is immutable and attested
+gh release verify-asset <tag> <file> -R seiry/ax6000-immortalwrt-builder  # the file belongs to that release
+```

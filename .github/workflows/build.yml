@@ -66,6 +66,10 @@ jobs:
     if: needs.check.outputs.build == 'true'
     # 21.02 host tools predate the GCC and Python on 24.04.
     runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     timeout-minutes: 360
     env:
       SHA: ${{ needs.check.outputs.sha }}
@@ -210,6 +214,12 @@ jobs:
           path: dist/
           retention-days: 30
           if-no-files-found: error
+
+      - name: Attest build provenance
+        if: github.event_name != 'workflow_dispatch' || inputs.release
+        uses: actions/attest@v4
+        with:
+          subject-path: dist/*
 
       - name: Publish release
         if: github.event_name != 'workflow_dispatch' || inputs.release
