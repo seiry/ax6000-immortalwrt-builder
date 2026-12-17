@@ -19,7 +19,7 @@ commits it. That commit is what keeps GitHub from disabling the daily schedule a
 days without activity.
 
 <!-- last-run -->
-Last run: build skipped, upstream 07a9d298f2bba66b1e274bf4b8b1949d920ad8d1, [run #7](https://github.com/seiry/ax6000-immortalwrt-builder/actions/runs/49764142518) (schedule) at 2026-12-16 09:28 UTC
+Last run: build skipped, upstream 07a9d298f2bba66b1e274bf4b8b1949d920ad8d1, [run #8](https://github.com/seiry/ax6000-immortalwrt-builder/actions/runs/49953253556) (schedule) at 2026-12-17 01:44 UTC
 <!-- /last-run -->
 
 ## Which profile
